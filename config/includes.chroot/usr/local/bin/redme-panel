@@ -1,0 +1,108 @@
+#!/usr/bin/python3
+"""Панель рабочего стола RedME OS: меню, окна, часы, выход."""
+import glob, subprocess, time
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Wnck", "3.0")
+from gi.repository import Gtk, Gdk, Gio, GLib, Wnck
+
+HEIGHT = 36
+CSS = b"""
+window { background: #181926; }
+button { background: none; border: none; box-shadow: none; color: #cad3f5; padding: 2px 10px; }
+button:hover { background: #363a4f; }
+label { color: #cad3f5; }
+"""
+
+def button(text, action):
+    b = Gtk.Button(label=text)
+    b.connect("clicked", action)
+    return b
+
+def popup(widget, items):
+    menu = Gtk.Menu()
+    for text, action in items:
+        item = Gtk.MenuItem(label=text)
+        item.connect("activate", action)
+        menu.append(item)
+    menu.show_all()
+    menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+def apps_menu(widget):
+    apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show()),
+                  key=lambda a: a.get_display_name().lower())
+    popup(widget, [(a.get_display_name(), lambda _, a=a: a.launch([], None)) for a in apps])
+
+def power_menu(widget):
+    run = lambda *cmd: lambda _: subprocess.Popen(cmd)
+    popup(widget, [("Заблокировать", run("dm-tool", "lock")),
+                   ("Сон", run("systemctl", "suspend")),
+                   ("Выйти", run("openbox", "--exit")),
+                   ("Перезагрузить", run("systemctl", "reboot")),
+                   ("Выключить", run("systemctl", "poweroff"))])
+
+win = Gtk.Window(type_hint=Gdk.WindowTypeHint.DOCK, decorated=False)
+screen = Gdk.Screen.get_default()
+style = Gtk.CssProvider()
+style.load_from_data(CSS)
+Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+def place(*_):
+    display = Gdk.Display.get_default()
+    geo = (display.get_primary_monitor() or display.get_monitor(0)).get_geometry()
+    win.set_size_request(geo.width, HEIGHT)
+    win.resize(geo.width, HEIGHT)
+    win.move(geo.x, geo.y)
+
+box = Gtk.Box(spacing=4)
+box.pack_start(button("✦ RedME", apps_menu), False, False, 0)
+tasks = Gtk.Box(spacing=2)
+box.pack_start(tasks, True, True, 0)
+clock = Gtk.Label()
+box.pack_end(button("⏻", power_menu), False, False, 0)
+box.pack_end(clock, False, False, 8)
+battery = Gtk.Label()
+box.pack_end(battery, False, False, 4)
+box.pack_end(button("Звук", lambda _: subprocess.Popen(["pavucontrol"])), False, False, 0)
+box.pack_end(button("Сеть", lambda _: subprocess.Popen(["lxterminal", "-e", "nmtui"])), False, False, 0)
+win.add(box)
+
+wnck = Wnck.Screen.get_default()
+
+def toggle(_, w):
+    if w.is_active():
+        w.minimize()
+    else:
+        w.activate(Gtk.get_current_event_time())
+
+shown = None
+
+def tick():
+    global shown
+    clock.set_text(time.strftime("%d.%m  %H:%M"))
+    levels = []
+    for path in glob.glob("/sys/class/power_supply/BAT*/capacity"):
+        try:
+            with open(path) as f:
+                levels.append("АКБ " + f.read().strip() + "%")
+        except OSError:
+            pass
+    battery.set_text("  ".join(levels))
+    windows = [(w, w.get_name()) for w in wnck.get_windows() if not w.is_skip_tasklist()]
+    state = [(w.get_xid(), name) for w, name in windows]
+    if state == shown:
+        return True
+    shown = state
+    for child in tasks.get_children():
+        child.destroy()
+    for w, name in windows:
+            tasks.pack_start(button(name[:24], lambda b, w=w: toggle(b, w)), False, False, 0)
+    tasks.show_all()
+    return True
+
+place()
+screen.connect("monitors-changed", place)
+win.show_all()
+tick()
+GLib.timeout_add_seconds(1, tick)
+Gtk.main()
